@@ -10,6 +10,9 @@ import { SkyVertexShader, SkyFragmentShader } from './shaders/skyShader.js';
 import { AudioBarVertexShader, AudioBarFragmentShader, PulseCoreVertexShader, PulseCoreFragmentShader } from './shaders/audioBarShader.js';
 import { GeometryVertexShader, GeometryFragmentShader, ParticleVertexShader, ParticleFragmentShader } from './shaders/geometryShader.js';
 import { PostProcessingVertexShader, PostProcessingFragmentShader } from './shaders/postProcessingShader.js';
+import { LaserVertexShader, LaserFragmentShader, ArcVertexShader, ArcFragmentShader } from './shaders/laserShader.js';
+import { BurstParticleVertexShader, BurstParticleFragmentShader } from './shaders/burstParticleShader.js';
+import { RingVertexShader, RingFragmentShader } from './shaders/ringShader.js';
 import { AudioAnalyzer } from './audio/AudioAnalyzer.js';
 
 const presets = {
@@ -24,6 +27,8 @@ const presets = {
     geoColor2: [1, 0, 0.43],
     coreColor: [1, 0, 0.43],
     particleColor: [0, 0.95, 1],
+    laserColor1: [0, 1, 1],
+    laserColor2: [1, 0, 1],
     hueSpeed: 0.3
   },
   vaporwave: {
@@ -37,6 +42,8 @@ const presets = {
     geoColor2: [0.4, 0.8, 1],
     coreColor: [1, 0.8, 0],
     particleColor: [1, 0.6, 0.8],
+    laserColor1: [1, 0, 0.8],
+    laserColor2: [0, 1, 1],
     hueSpeed: 0.5
   },
   industrial: {
@@ -50,6 +57,8 @@ const presets = {
     geoColor2: [0.8, 0.8, 0.8],
     coreColor: [1, 0.2, 0],
     particleColor: [1, 0.5, 0],
+    laserColor1: [1, 0.5, 0],
+    laserColor2: [1, 0.2, 0],
     hueSpeed: 0.1
   }
 };
@@ -67,6 +76,18 @@ class CyberpunkVisualizer {
       aberration: true,
       vignette: true
     };
+    this.rippleTime = 0;
+    this.rippleIntensity = 0;
+    this.lastBassTrigger = 0;
+    this.glitchIntensity = 0;
+    this.glitchSeed = Math.random() * 1000;
+    this.burstTime = 0;
+    this.burstActive = false;
+    this.lastHighFreqTrigger = 0;
+    this.arcCooldown = 0;
+    this.activeArcs = [];
+    this.coreScale = 1;
+    this.targetCoreScale = 1;
     
     this.init();
   }
@@ -85,6 +106,9 @@ class CyberpunkVisualizer {
     this.createPulseCore();
     this.createFloatingGeometry();
     this.createParticles();
+    this.createLasers();
+    this.createBurstParticles();
+    this.createRotatingRings();
     
     this.setupEventListeners();
     this.setupUI();
@@ -146,7 +170,10 @@ class CyberpunkVisualizer {
         uCRTIntensity: { value: 1.0 },
         uAberrationIntensity: { value: 1.0 },
         uVignetteIntensity: { value: 1.0 },
-        uResolution: { value: new THREE.Vector2(window.innerWidth, window.innerHeight) }
+        uResolution: { value: new THREE.Vector2(window.innerWidth, window.innerHeight) },
+        uGlitchIntensity: { value: 0 },
+        uGlitchSeed: { value: this.glitchSeed },
+        uBassIntensity: { value: 0 }
       },
       vertexShader: PostProcessingVertexShader,
       fragmentShader: PostProcessingFragmentShader
@@ -162,7 +189,9 @@ class CyberpunkVisualizer {
         uAudioIntensity: { value: 0 },
         uColor1: { value: new THREE.Color(...this.colors.gridColor1) },
         uColor2: { value: new THREE.Color(...this.colors.gridColor2) },
-        uPulse: { value: 0 }
+        uPulse: { value: 0 },
+        uRippleTime: { value: 0 },
+        uRippleIntensity: { value: 0 }
       },
       vertexShader: GridVertexShader,
       fragmentShader: GridFragmentShader,
@@ -289,24 +318,6 @@ class CyberpunkVisualizer {
     this.pulseCore = new THREE.Mesh(coreGeometry, this.coreMaterial);
     this.pulseCore.position.y = 3;
     this.scene.add(this.pulseCore);
-
-    const ringGeometry = new THREE.TorusGeometry(3, 0.05, 16, 100);
-    const ringMaterial = new THREE.MeshBasicMaterial({
-      color: new THREE.Color(...this.colors.coreColor),
-      transparent: true,
-      opacity: 0.5,
-      blending: THREE.AdditiveBlending
-    });
-
-    this.pulseRings = [];
-    for (let i = 0; i < 3; i++) {
-      const ring = new THREE.Mesh(ringGeometry, ringMaterial.clone());
-      ring.position.y = 3;
-      ring.rotation.x = Math.random() * Math.PI;
-      ring.rotation.z = Math.random() * Math.PI;
-      this.pulseRings.push(ring);
-      this.scene.add(ring);
-    }
   }
 
   createFloatingGeometry() {
@@ -397,6 +408,200 @@ class CyberpunkVisualizer {
     this.scene.add(this.particles);
   }
 
+  createLasers() {
+    this.lasers = [];
+    this.laserMaterials = [];
+    const laserCount = 8;
+    const radius = 25;
+    
+    for (let i = 0; i < laserCount; i++) {
+      const angle = (i / laserCount) * Math.PI * 2;
+      const x = Math.cos(angle) * radius;
+      const z = Math.sin(angle) * radius;
+      
+      const laserGeometry = new THREE.CylinderGeometry(0.3, 0.3, 1, 16);
+      const laserMaterial = new THREE.ShaderMaterial({
+        uniforms: {
+          uTime: { value: 0 },
+          uBassIntensity: { value: 0 },
+          uHeight: { value: 10 },
+          uColor: { value: new THREE.Color(...(i % 2 === 0 ? this.colors.laserColor1 : this.colors.laserColor2)) },
+          uIntensity: { value: 0.5 }
+        },
+        vertexShader: LaserVertexShader,
+        fragmentShader: LaserFragmentShader,
+        transparent: true,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide,
+        depthWrite: false
+      });
+      
+      this.laserMaterials.push(laserMaterial);
+      
+      const laser = new THREE.Mesh(laserGeometry, laserMaterial);
+      laser.position.set(x, 0, z);
+      this.lasers.push(laser);
+      this.scene.add(laser);
+    }
+  }
+
+  createBurstParticles() {
+    const particleCount = 5000;
+    const positions = [];
+    const velocities = [];
+    const lives = [];
+    const indices = [];
+    
+    for (let i = 0; i < particleCount; i++) {
+      positions.push(0, 3, 0);
+      
+      const theta = Math.random() * Math.PI * 2;
+      const phi = Math.random() * Math.PI * 0.5;
+      const speed = 0.5 + Math.random() * 0.5;
+      
+      velocities.push(
+        Math.cos(theta) * Math.sin(phi) * speed,
+        Math.cos(phi) * speed + 0.5,
+        Math.sin(theta) * Math.sin(phi) * speed
+      );
+      
+      lives.push(Math.random());
+      indices.push(i);
+    }
+    
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geometry.setAttribute('aVelocity', new THREE.Float32BufferAttribute(velocities, 3));
+    geometry.setAttribute('aLife', new THREE.Float32BufferAttribute(lives, 1));
+    geometry.setAttribute('aIndex', new THREE.Float32BufferAttribute(indices, 1));
+    
+    this.burstParticleMaterial = new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: { value: 0 },
+        uHighFreqIntensity: { value: 0 },
+        uBurstTime: { value: 0 },
+        uBurstActive: { value: 0 }
+      },
+      vertexShader: BurstParticleVertexShader,
+      fragmentShader: BurstParticleFragmentShader,
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false
+    });
+    
+    this.burstParticles = new THREE.Points(geometry, this.burstParticleMaterial);
+    this.scene.add(this.burstParticles);
+  }
+
+  createRotatingRings() {
+    this.rotatingRings = [];
+    this.ringMaterials = [];
+    
+    const ringConfigs = [
+      { radius: 5, tubeRadius: 0.15, color: this.colors.laserColor1, speed: Math.PI / 1 },
+      { radius: 8, tubeRadius: 0.2, color: this.colors.laserColor2, speed: -Math.PI / 1.5 },
+      { radius: 12, tubeRadius: 0.25, color: this.colors.gridColor1, speed: Math.PI / 2.5 }
+    ];
+    
+    ringConfigs.forEach((config, i) => {
+      const ringGeometry = new THREE.TorusGeometry(config.radius, config.tubeRadius, 16, 100);
+      const ringMaterial = new THREE.ShaderMaterial({
+        uniforms: {
+          uTime: { value: 0 },
+          uBassIntensity: { value: 0 },
+          uColor: { value: new THREE.Color(...config.color) },
+          uEmissive: { value: 2.0 }
+        },
+        vertexShader: RingVertexShader,
+        fragmentShader: RingFragmentShader,
+        transparent: true,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide
+      });
+      
+      this.ringMaterials.push(ringMaterial);
+      
+      const ring = new THREE.Mesh(ringGeometry, ringMaterial);
+      ring.position.y = 3;
+      ring.userData = { speed: config.speed, baseRotation: i * Math.PI / 3 };
+      
+      this.rotatingRings.push(ring);
+      this.scene.add(ring);
+    });
+    
+    this.coreGroup = new THREE.Group();
+    this.coreGroup.position.y = 3;
+    this.scene.add(this.coreGroup);
+  }
+
+  createArc(startPos, endPos, color) {
+    const segments = 20;
+    const positions = [];
+    const segmentIndices = [];
+    
+    for (let i = 0; i <= segments; i++) {
+      const t = i / segments;
+      const x = startPos.x + (endPos.x - startPos.x) * t;
+      const z = startPos.z + (endPos.z - startPos.z) * t;
+      const y = startPos.y + (endPos.y - startPos.y) * t;
+      
+      const midOffset = Math.sin(t * Math.PI) * (5 + Math.random() * 5);
+      const noise = (Math.random() - 0.5) * 2;
+      
+      positions.push(
+        x + noise,
+        y + midOffset + Math.random() * 3,
+        z + noise
+      );
+      segmentIndices.push(t);
+    }
+    
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geometry.setAttribute('aSegmentIndex', new THREE.Float32BufferAttribute(segmentIndices, 1));
+    
+    const material = new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: { value: 0 },
+        uColor: { value: new THREE.Color(...color) },
+        uIntensity: { value: 1.0 }
+      },
+      vertexShader: ArcVertexShader,
+      fragmentShader: ArcFragmentShader,
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false
+    });
+    
+    const arc = new THREE.Line(geometry, material);
+    arc.userData = { createdAt: this.time, duration: 0.2 };
+    
+    return arc;
+  }
+
+  triggerArc() {
+    if (this.lasers.length < 2) return;
+    
+    const idx1 = Math.floor(Math.random() * this.lasers.length);
+    let idx2 = Math.floor(Math.random() * this.lasers.length);
+    while (idx2 === idx1) {
+      idx2 = Math.floor(Math.random() * this.lasers.length);
+    }
+    
+    const laser1 = this.lasers[idx1];
+    const laser2 = this.lasers[idx2];
+    
+    const color = Math.random() > 0.5 ? this.colors.laserColor1 : this.colors.laserColor2;
+    const arc = this.createArc(
+      laser1.position.clone(),
+      laser2.position.clone(),
+      color
+    );
+    
+    this.scene.add(arc);
+    this.activeArcs.push(arc);
+  }
+
   setupUI() {
     document.getElementById('audio-source').addEventListener('change', async (e) => {
       this.audioAnalyzer.stop();
@@ -417,6 +622,7 @@ class CyberpunkVisualizer {
       if (file) {
         await this.audioAnalyzer.startFileAudio(file);
         document.getElementById('audio-status').textContent = file.name;
+        document.getElementById('play-btn').textContent = '停止播放';
       }
     });
 
@@ -431,11 +637,18 @@ class CyberpunkVisualizer {
         if (source === 'demo') {
           await this.audioAnalyzer.startDemoAudio();
           document.getElementById('audio-status').textContent = '演示音频';
+          btn.textContent = '停止播放';
         } else if (source === 'mic') {
           await this.audioAnalyzer.startMicrophone();
           document.getElementById('audio-status').textContent = '麦克风输入';
+          btn.textContent = '停止播放';
+        } else if (source === 'file') {
+          if (this.audioAnalyzer.resumeFileAudio()) {
+            btn.textContent = '停止播放';
+          } else {
+            document.getElementById('audio-file').click();
+          }
         }
-        btn.textContent = '停止播放';
       }
     });
 
@@ -525,6 +738,20 @@ class CyberpunkVisualizer {
         .to({ r: this.colors.geoColor2[0], g: this.colors.geoColor2[1], b: this.colors.geoColor2[2] }, 1000)
         .start();
     });
+    
+    this.laserMaterials.forEach((mat, i) => {
+      const color = i % 2 === 0 ? this.colors.laserColor1 : this.colors.laserColor2;
+      new TWEEN.Tween(mat.uniforms.uColor.value)
+        .to({ r: color[0], g: color[1], b: color[2] }, 1000)
+        .start();
+    });
+    
+    this.ringMaterials.forEach((mat, i) => {
+      const colors = [this.colors.laserColor1, this.colors.laserColor2, this.colors.gridColor1];
+      new TWEEN.Tween(mat.uniforms.uColor.value)
+        .to({ r: colors[i][0], g: colors[i][1], b: colors[i][2] }, 1000)
+        .start();
+    });
   }
 
   updatePostEffects() {
@@ -542,6 +769,14 @@ class CyberpunkVisualizer {
       this.composer.setSize(window.innerWidth, window.innerHeight);
       this.postProcessingPass.uniforms.uResolution.value.set(window.innerWidth, window.innerHeight);
     });
+    
+    window.addEventListener('keydown', (e) => {
+      if (e.code === 'Space') {
+        e.preventDefault();
+        this.glitchIntensity = 1.0;
+        this.glitchSeed = Math.random() * 1000;
+      }
+    });
   }
 
   animate() {
@@ -550,11 +785,61 @@ class CyberpunkVisualizer {
     this.time += 0.016;
     
     this.audioAnalyzer.update();
-    const { audioIntensity, bassIntensity, highFreqIntensity } = this.audioAnalyzer;
+    const { audioIntensity, bassIntensity, highFreqIntensity, rawBassIntensity, rawHighFreqIntensity } = this.audioAnalyzer;
+    
+    const normalizedBass = Math.min(bassIntensity, 1.0);
+    const normalizedHighFreq = Math.min(highFreqIntensity, 1.0);
+    
+    if (rawBassIntensity > 0.35 && this.time - this.lastBassTrigger > 0.3) {
+      this.lastBassTrigger = this.time;
+      this.rippleTime = this.time;
+      this.rippleIntensity = Math.min(normalizedBass * 1.5, 1.0);
+      
+      this.targetCoreScale = 1.2;
+      setTimeout(() => {
+        this.targetCoreScale = 1.0;
+      }, 100);
+    }
+    
+    this.rippleIntensity *= 0.98;
+    
+    if (rawHighFreqIntensity > 0.4 && this.time - this.lastHighFreqTrigger > 0.5) {
+      this.lastHighFreqTrigger = this.time;
+      this.burstTime = this.time;
+      this.burstActive = true;
+      setTimeout(() => {
+        this.burstActive = false;
+      }, 500);
+    }
+    
+    if (rawBassIntensity > 0.25 && this.arcCooldown <= 0) {
+      this.triggerArc();
+      this.arcCooldown = 0.3 + Math.random() * 0.5;
+    }
+    this.arcCooldown -= 0.016;
+    
+    this.activeArcs = this.activeArcs.filter(arc => {
+      const age = this.time - arc.userData.createdAt;
+      if (age > arc.userData.duration) {
+        this.scene.remove(arc);
+        arc.geometry.dispose();
+        arc.material.dispose();
+        return false;
+      }
+      arc.material.uniforms.uTime.value = this.time;
+      arc.material.uniforms.uIntensity.value = 1.0 - age / arc.userData.duration;
+      return true;
+    });
+    
+    this.glitchIntensity *= 0.9;
+    
+    this.coreScale += (this.targetCoreScale - this.coreScale) * 0.3;
     
     this.gridMaterial.uniforms.uTime.value = this.time;
     this.gridMaterial.uniforms.uAudioIntensity.value = audioIntensity;
     this.gridMaterial.uniforms.uPulse.value = bassIntensity;
+    this.gridMaterial.uniforms.uRippleTime.value = this.rippleTime;
+    this.gridMaterial.uniforms.uRippleIntensity.value = this.rippleIntensity;
     
     this.skyMaterial.uniforms.uTime.value = this.time;
     this.skyMaterial.uniforms.uAudioIntensity.value = audioIntensity;
@@ -568,13 +853,6 @@ class CyberpunkVisualizer {
     
     this.coreMaterial.uniforms.uTime.value = this.time;
     this.coreMaterial.uniforms.uBassIntensity.value = bassIntensity;
-    
-    this.pulseRings.forEach((ring, i) => {
-      ring.scale.setScalar(1 + bassIntensity * (i + 1) * 0.5);
-      ring.rotation.x += 0.005;
-      ring.rotation.z += 0.003;
-      ring.material.opacity = 0.3 + bassIntensity * 0.5;
-    });
     
     this.floatingGeo.forEach((geo, i) => {
       geo.material.uniforms.uTime.value = this.time;
@@ -590,17 +868,46 @@ class CyberpunkVisualizer {
     this.particleMaterial.uniforms.uTime.value = this.time;
     this.particleMaterial.uniforms.uHighFreqIntensity.value = highFreqIntensity;
     
-    this.pulseCore.rotation.y += 0.01;
-    this.pulseCore.rotation.x += 0.005;
+    this.laserMaterials.forEach(mat => {
+      mat.uniforms.uTime.value = this.time;
+      mat.uniforms.uBassIntensity.value = bassIntensity;
+      const height = 10 + bassIntensity * 40;
+      mat.uniforms.uHeight.value = height;
+      mat.uniforms.uIntensity.value = 0.5 + bassIntensity;
+    });
+    
+    this.lasers.forEach(laser => {
+      const height = 10 + bassIntensity * 40;
+      laser.scale.y = height;
+      laser.position.y = height / 2;
+    });
+    
+    this.burstParticleMaterial.uniforms.uTime.value = this.time;
+    this.burstParticleMaterial.uniforms.uHighFreqIntensity.value = highFreqIntensity;
+    this.burstParticleMaterial.uniforms.uBurstTime.value = this.burstTime;
+    this.burstParticleMaterial.uniforms.uBurstActive.value = this.burstActive ? 1.0 : 0.0;
+    
+    this.rotatingRings.forEach((ring, i) => {
+      ring.rotation.y += ring.userData.speed * 0.016;
+      ring.rotation.x = Math.sin(this.time * 0.5 + i) * 0.3;
+      ring.scale.setScalar(this.coreScale);
+      
+      ring.material.uniforms.uTime.value = this.time;
+      ring.material.uniforms.uBassIntensity.value = bassIntensity;
+    });
+    
+    this.pulseCore.scale.setScalar(this.coreScale);
     
     this.postProcessingPass.uniforms.uTime.value = this.time;
+    this.postProcessingPass.uniforms.uGlitchIntensity.value = this.glitchIntensity;
+    this.postProcessingPass.uniforms.uGlitchSeed.value = this.glitchSeed;
+    this.postProcessingPass.uniforms.uBassIntensity.value = bassIntensity;
     
     TWEEN.update();
+    
     this.controls.update();
     this.composer.render();
   }
 }
 
-window.addEventListener('DOMContentLoaded', () => {
-  new CyberpunkVisualizer();
-});
+new CyberpunkVisualizer();
