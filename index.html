@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>赛博朋克音频可视化空间</title>
+  <link rel="stylesheet" href="./src/style.css">
+</head>
+<body>
+  <div id="app">
+    <div id="loading-screen" class="loading-screen">
+      <h1 class="loading-title">CYBER AUDIO VISUALIZER</h1>
+      <div class="loading-bar">
+        <div class="loading-progress"></div>
+      </div>
+    </div>
+
+    <div id="canvas-container"></div>
+
+    <div class="control-panel">
+      <h2>控制面板</h2>
+      
+      <div class="control-group">
+        <label>音频源</label>
+        <select id="audio-source">
+          <option value="demo">演示音频</option>
+          <option value="mic">麦克风输入</option>
+          <option value="file">上传文件</option>
+        </select>
+        <input type="file" id="audio-file" accept="audio/*" style="display: none;">
+      </div>
+
+      <div class="control-group">
+        <label>播放控制</label>
+        <button id="play-btn">开始播放</button>
+      </div>
+
+      <div class="control-group">
+        <label>视觉预设</label>
+        <div class="preset-buttons">
+          <button class="preset-btn active" data-preset="cyberpunk">赛博朋克</button>
+          <button class="preset-btn" data-preset="vaporwave">蒸汽波</button>
+          <button class="preset-btn" data-preset="industrial">暗黑工业</button>
+        </div>
+      </div>
+
+      <div class="control-group">
+        <label>响应灵敏度: <span id="sensitivity-value">1.0</span></label>
+        <input type="range" id="sensitivity" min="0.1" max="3" step="0.1" value="1">
+      </div>
+
+      <div class="control-group">
+        <label>后期效果</label>
+        <button id="bloom-toggle" class="active">Bloom 辉光</button>
+        <button id="crt-toggle" class="active">CRT 扫描线</button>
+        <button id="aberration-toggle" class="active">色差效果</button>
+        <button id="vignette-toggle" class="active">晕影暗角</button>
+      </div>
+    </div>
+
+    <div class="audio-indicator">
+      <div class="audio-bars">
+        <div class="audio-bar" style="animation-delay: 0s;"></div>
+        <div class="audio-bar" style="animation-delay: 0.05s;"></div>
+        <div class="audio-bar" style="animation-delay: 0.1s;"></div>
+        <div class="audio-bar" style="animation-delay: 0.15s;"></div>
+        <div class="audio-bar" style="animation-delay: 0.2s;"></div>
+      </div>
+      <span id="audio-status">等待音频输入</span>
+    </div>
+  </div>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>
