@@ -8,9 +8,12 @@ export class AudioAnalyzer {
     this.audioIntensity = 0;
     this.bassIntensity = 0;
     this.highFreqIntensity = 0;
+    this.rawBassIntensity = 0;
+    this.rawHighFreqIntensity = 0;
     this.sensitivity = 1.0;
     this.isPlaying = false;
     this.audioElement = null;
+    this.currentFile = null;
   }
 
   async init() {
@@ -92,8 +95,13 @@ export class AudioAnalyzer {
       
       if (this.audioElement) {
         this.audioElement.pause();
+        this.audioElement.src = '';
+      }
+      if (this.source) {
+        this.source.disconnect();
       }
       
+      this.currentFile = file;
       this.audioElement = new Audio(URL.createObjectURL(file));
       this.source = this.audioContext.createMediaElementSource(this.audioElement);
       this.source.connect(this.analyser);
@@ -110,6 +118,15 @@ export class AudioAnalyzer {
     }
   }
 
+  resumeFileAudio() {
+    if (this.audioElement && this.currentFile) {
+      this.audioElement.play();
+      this.isPlaying = true;
+      return true;
+    }
+    return false;
+  }
+
   stop() {
     if (this.oscillators) {
       this.oscillators.forEach(o => o.stop());
@@ -117,11 +134,6 @@ export class AudioAnalyzer {
     }
     if (this.audioElement) {
       this.audioElement.pause();
-      this.audioElement = null;
-    }
-    if (this.source) {
-      this.source.disconnect();
-      this.source = null;
     }
     this.isPlaying = false;
   }
@@ -135,6 +147,8 @@ export class AudioAnalyzer {
       this.audioIntensity *= 0.95;
       this.bassIntensity *= 0.95;
       this.highFreqIntensity *= 0.95;
+      this.rawBassIntensity *= 0.95;
+      this.rawHighFreqIntensity *= 0.95;
       return;
     }
 
@@ -154,8 +168,10 @@ export class AudioAnalyzer {
     }
     
     this.audioIntensity = sum / this.dataArray.length * this.sensitivity;
-    this.bassIntensity = bassSum / 8 * this.sensitivity;
-    this.highFreqIntensity = highSum / 24 * this.sensitivity;
+    this.rawBassIntensity = bassSum / 8;
+    this.rawHighFreqIntensity = highSum / 24;
+    this.bassIntensity = this.rawBassIntensity * this.sensitivity;
+    this.highFreqIntensity = this.rawHighFreqIntensity * this.sensitivity;
   }
 
   getFrequencyData() {

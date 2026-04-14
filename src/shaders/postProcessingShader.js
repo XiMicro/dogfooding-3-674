@@ -15,8 +15,30 @@ uniform float uCRTIntensity;
 uniform float uAberrationIntensity;
 uniform float uVignetteIntensity;
 uniform vec2 uResolution;
+uniform float uGlitchIntensity;
+uniform float uGlitchSeed;
+uniform float uBassIntensity;
 
 varying vec2 vUv;
+
+float hash(float n) {
+  return fract(sin(n) * 43758.5453);
+}
+
+float hash2(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+float noise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  float a = hash2(i);
+  float b = hash2(i + vec2(1.0, 0.0));
+  float c = hash2(i + vec2(0.0, 1.0));
+  float d = hash2(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
 
 vec3 blur(sampler2D tex, vec2 uv, float radius) {
   vec3 color = vec3(0.0);
@@ -41,16 +63,54 @@ void main() {
   vec3 originalColor = texture2D(tDiffuse, uv).rgb;
   vec3 finalColor = originalColor;
   
-  if (uAberrationIntensity > 0.0) {
+  float glitchEffect = uGlitchIntensity;
+  float autoGlitch = step(0.97, hash(floor(uTime * 2.0) + uGlitchSeed));
+  glitchEffect = max(glitchEffect, autoGlitch * uBassIntensity * 2.0);
+  
+  if (glitchEffect > 0.0) {
+    float sliceY = floor(uv.y * 20.0 + uGlitchSeed * 10.0);
+    float sliceNoise = hash(sliceY + floor(uTime * 30.0));
+    
+    if (sliceNoise > 0.7) {
+      float offset = (sliceNoise - 0.7) * 0.15 * glitchEffect;
+      offset = sign(hash(sliceY + 1.0) - 0.5) * offset;
+      uv.x += offset;
+    }
+    
+    float blockGlitch = step(0.85, hash2(floor(uv * vec2(8.0, 6.0)) + floor(uTime * 15.0)));
+    if (blockGlitch > 0.0) {
+      uv += vec2(
+        (hash(floor(uTime * 50.0)) - 0.5) * 0.1 * glitchEffect,
+        (hash(floor(uTime * 50.0) + 100.0) - 0.5) * 0.05 * glitchEffect
+      );
+    }
+  }
+  
+  finalColor = texture2D(tDiffuse, uv).rgb;
+  
+  if (uAberrationIntensity > 0.0 || glitchEffect > 0.0) {
     float aberration = uAberrationIntensity * 0.015;
     vec2 centerOffset = uv - 0.5;
     float aberrationAmount = length(centerOffset) * aberration;
     
-    float r = texture2D(tDiffuse, uv + centerOffset * aberrationAmount * 1.2).r;
-    float g = texture2D(tDiffuse, uv + centerOffset * aberrationAmount * 0.3).g;
-    float b = texture2D(tDiffuse, uv - centerOffset * aberrationAmount).b;
+    float glitchAberration = glitchEffect * 0.03;
+    aberrationAmount += glitchAberration;
     
-    finalColor = mix(finalColor, vec3(r, g, b), uAberrationIntensity);
+    float r = texture2D(tDiffuse, uv + vec2(aberrationAmount * 1.5, 0.0)).r;
+    float g = texture2D(tDiffuse, uv).g;
+    float b = texture2D(tDiffuse, uv - vec2(aberrationAmount * 1.5, 0.0)).b;
+    
+    vec3 aberratedColor = vec3(r, g, b);
+    finalColor = mix(finalColor, aberratedColor, max(uAberrationIntensity, glitchEffect));
+  }
+  
+  if (glitchEffect > 0.3) {
+    float scanlineGlitch = sin(uv.y * uResolution.y * 0.5 + uTime * 100.0) * 0.5 + 0.5;
+    scanlineGlitch = step(0.8, scanlineGlitch) * glitchEffect;
+    finalColor = mix(finalColor, finalColor.gbr, scanlineGlitch * 0.5);
+    
+    float noiseVal = hash2(uv * uResolution + uTime * 1000.0);
+    finalColor += (noiseVal - 0.5) * 0.3 * glitchEffect;
   }
   
   if (uBloomIntensity > 0.0) {
