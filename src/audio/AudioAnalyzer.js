@@ -112,15 +112,20 @@ export class AudioAnalyzer {
 
   stop() {
     if (this.oscillators) {
-      this.oscillators.forEach(o => o.stop());
+      this.oscillators.forEach(o => {
+        try { o.stop(); } catch(e) {}
+      });
       this.oscillators = null;
     }
     if (this.audioElement) {
-      this.audioElement.pause();
+      try {
+        this.audioElement.pause();
+        this.audioElement.currentTime = 0;
+      } catch(e) {}
       this.audioElement = null;
     }
     if (this.source) {
-      this.source.disconnect();
+      try { this.source.disconnect(); } catch(e) {}
       this.source = null;
     }
     this.isPlaying = false;

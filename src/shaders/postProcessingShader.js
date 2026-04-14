@@ -15,8 +15,14 @@ uniform float uCRTIntensity;
 uniform float uAberrationIntensity;
 uniform float uVignetteIntensity;
 uniform vec2 uResolution;
+uniform float uGlitchIntensity;
+uniform float uGlitchSeed;
 
 varying vec2 vUv;
+
+float random(vec2 st) {
+  return fract(sin(dot(st.xy, vec2(12.9898, 78.233))) * 43758.5453123);
+}
 
 vec3 blur(sampler2D tex, vec2 uv, float radius) {
   vec3 color = vec3(0.0);
@@ -40,6 +46,29 @@ void main() {
   vec2 uv = vUv;
   vec3 originalColor = texture2D(tDiffuse, uv).rgb;
   vec3 finalColor = originalColor;
+  
+  if (uGlitchIntensity > 0.0) {
+    float stripY = floor(uv.y * 10.0) / 10.0;
+    float stripRandom = random(vec2(stripY + uGlitchSeed, uGlitchSeed));
+    
+    float shouldSplit = step(0.9, stripRandom);
+    float splitAmount = (random(vec2(stripY, uGlitchSeed * 2.0)) - 0.5) * 0.05 * uGlitchIntensity * shouldSplit;
+    uv.x += splitAmount;
+    
+    float rgbSplit = 0.02 * uGlitchIntensity;
+    float r = texture2D(tDiffuse, uv + vec2(rgbSplit, 0.0)).r;
+    float g = texture2D(tDiffuse, uv).g;
+    float b = texture2D(tDiffuse, uv - vec2(rgbSplit, 0.0)).b;
+    
+    vec3 glitchColor = vec3(r, g, b);
+    
+    float verticalJump = random(vec2(floor(uTime * 10.0) + uGlitchSeed)) * uGlitchIntensity;
+    if (verticalJump > 0.7) {
+      uv.y += (random(vec2(uGlitchSeed)) - 0.5) * 0.02;
+    }
+    
+    finalColor = mix(finalColor, glitchColor, uGlitchIntensity);
+  }
   
   if (uAberrationIntensity > 0.0) {
     float aberration = uAberrationIntensity * 0.015;
