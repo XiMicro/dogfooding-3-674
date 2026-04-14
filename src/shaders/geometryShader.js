@@ -67,42 +67,67 @@ void main() {
 export const ParticleVertexShader = `
 uniform float uTime;
 uniform float uHighFreqIntensity;
+uniform float uBurstTime;
 
 attribute float aIndex;
 attribute vec3 aVelocity;
+attribute float aLifeOffset;
+attribute vec3 aSpawnPos;
 
 varying float vAlpha;
+varying vec3 vVelocity;
+varying float vLife;
 
 void main() {
-  vec3 pos = position;
+  vec3 pos = aSpawnPos;
   
-  float life = fract(aIndex + uTime * 0.5);
-  pos += aVelocity * life * 5.0 * uHighFreqIntensity;
-  pos.y += life * 3.0 * uHighFreqIntensity;
+  float life = fract(aIndex + aLifeOffset + uBurstTime * 2.0);
+  float gravity = life * life * -9.8;
   
-  vAlpha = 1.0 - pow(life, 2.0);
+  pos += aVelocity * life * (8.0 + uHighFreqIntensity * 15.0);
+  pos.y += life * 5.0 * uHighFreqIntensity + gravity * 0.5;
+  
+  vLife = life;
+  vVelocity = aVelocity;
+  vAlpha = 1.0 - pow(life, 1.5);
   
   vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
-  gl_PointSize = (2.0 + uHighFreqIntensity * 3.0) / -mvPosition.z * 100.0;
+  gl_PointSize = (3.0 + uHighFreqIntensity * 6.0) / -mvPosition.z * 150.0;
   gl_Position = projectionMatrix * mvPosition;
 }
 `;
 
 export const ParticleFragmentShader = `
 uniform vec3 uColor;
+uniform float uTime;
 
 varying float vAlpha;
+varying vec3 vVelocity;
+varying float vLife;
 
 void main() {
   vec2 center = gl_PointCoord - 0.5;
   float dist = length(center);
   
-  if (dist > 0.5) discard;
+  vec2 velocityDir = normalize(vVelocity.xz);
+  float tailAngle = dot(center * 2.0, velocityDir);
+  float tailFactor = smoothstep(-0.5, 1.0, tailAngle);
   
-  float glow = 1.0 - smoothstep(0.0, 0.5, dist);
-  glow = pow(glow, 2.0);
+  float radius = 0.5 + tailFactor * 0.5 * (1.0 - vLife) * 3.0;
   
-  vec3 color = uColor * glow;
+  if (dist > radius) discard;
+  
+  float glow = 1.0 - smoothstep(0.0, radius, dist);
+  glow = pow(glow, 1.5);
+  
+  vec3 color1 = vec3(1.0, 1.0, 1.0);
+  vec3 color2 = vec3(0.0, 1.0, 1.0);
+  vec3 color3 = vec3(1.0, 0.0, 1.0);
+  
+  vec3 particleColor = mix(color1, color2, vLife);
+  particleColor = mix(particleColor, color3, vLife * vLife);
+  
+  vec3 color = particleColor * glow * (1.0 + tailFactor * 0.5);
   float alpha = glow * vAlpha;
   
   gl_FragColor = vec4(color, alpha);
