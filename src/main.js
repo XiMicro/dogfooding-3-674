@@ -10,6 +10,9 @@ import { SkyVertexShader, SkyFragmentShader } from './shaders/skyShader.js';
 import { AudioBarVertexShader, AudioBarFragmentShader, PulseCoreVertexShader, PulseCoreFragmentShader } from './shaders/audioBarShader.js';
 import { GeometryVertexShader, GeometryFragmentShader, ParticleVertexShader, ParticleFragmentShader } from './shaders/geometryShader.js';
 import { PostProcessingVertexShader, PostProcessingFragmentShader } from './shaders/postProcessingShader.js';
+import { LaserVertexShader, LaserFragmentShader, ArcVertexShader, ArcFragmentShader } from './shaders/laserShader.js';
+import { ParticleBurstVertexShader, ParticleBurstFragmentShader } from './shaders/particleBurstShader.js';
+import { RingVertexShader, RingFragmentShader } from './shaders/ringShader.js';
 import { AudioAnalyzer } from './audio/AudioAnalyzer.js';
 
 const presets = {
@@ -24,6 +27,8 @@ const presets = {
     geoColor2: [1, 0, 0.43],
     coreColor: [1, 0, 0.43],
     particleColor: [0, 0.95, 1],
+    laserColor: [0, 1, 1],
+    ringColor: [0, 0.95, 1],
     hueSpeed: 0.3
   },
   vaporwave: {
@@ -37,6 +42,8 @@ const presets = {
     geoColor2: [0.4, 0.8, 1],
     coreColor: [1, 0.8, 0],
     particleColor: [1, 0.6, 0.8],
+    laserColor: [1, 0, 1],
+    ringColor: [1, 0.5, 0.8],
     hueSpeed: 0.5
   },
   industrial: {
@@ -50,6 +57,8 @@ const presets = {
     geoColor2: [0.8, 0.8, 0.8],
     coreColor: [1, 0.2, 0],
     particleColor: [1, 0.5, 0],
+    laserColor: [1, 0.2, 0],
+    ringColor: [1, 0.3, 0],
     hueSpeed: 0.1
   }
 };
@@ -65,7 +74,23 @@ class CyberpunkVisualizer {
       bloom: true,
       crt: true,
       aberration: true,
-      vignette: true
+      vignette: true,
+      glitch: true
+    };
+    
+    // Glitch效果控制
+    this.glitchState = {
+      intensity: 0,
+      seed: 0,
+      nextTrigger: 2,
+      duration: 0.2
+    };
+    
+    // 电弧控制
+    this.arcState = {
+      active: false,
+      endTime: 0,
+      laserIndices: [0, 0]
     };
     
     this.init();
@@ -85,6 +110,11 @@ class CyberpunkVisualizer {
     this.createPulseCore();
     this.createFloatingGeometry();
     this.createParticles();
+    
+    // 新增效果
+    this.createLaserFences();
+    this.createParticleBurst();
+    this.createRotatingRings();
     
     this.setupEventListeners();
     this.setupUI();
@@ -146,7 +176,9 @@ class CyberpunkVisualizer {
         uCRTIntensity: { value: 1.0 },
         uAberrationIntensity: { value: 1.0 },
         uVignetteIntensity: { value: 1.0 },
-        uResolution: { value: new THREE.Vector2(window.innerWidth, window.innerHeight) }
+        uResolution: { value: new THREE.Vector2(window.innerWidth, window.innerHeight) },
+        uGlitchIntensity: { value: 0 },
+        uGlitchSeed: { value: 0 }
       },
       vertexShader: PostProcessingVertexShader,
       fragmentShader: PostProcessingFragmentShader
@@ -162,7 +194,9 @@ class CyberpunkVisualizer {
         uAudioIntensity: { value: 0 },
         uColor1: { value: new THREE.Color(...this.colors.gridColor1) },
         uColor2: { value: new THREE.Color(...this.colors.gridColor2) },
-        uPulse: { value: 0 }
+        uPulse: { value: 0 },
+        uRippleCenter: { value: new THREE.Vector2(0, 0) },
+        uRippleTime: { value: 0 }
       },
       vertexShader: GridVertexShader,
       fragmentShader: GridFragmentShader,
@@ -397,18 +431,210 @@ class CyberpunkVisualizer {
     this.scene.add(this.particles);
   }
 
+  // ========== 新增效果 ==========
+  
+  createLaserFences() {
+    // 8根激光柱
+    this.lasers = [];
+    const laserCount = 8;
+    const radius = 25;
+    
+    for (let i = 0; i < laserCount; i++) {
+      const angle = (i / laserCount) * Math.PI * 2;
+      const x = Math.cos(angle) * radius;
+      const z = Math.sin(angle) * radius;
+      
+      const laserGeometry = new THREE.CylinderGeometry(0.3, 0.3, 1, 16, 32, true);
+      const laserMaterial = new THREE.ShaderMaterial({
+        uniforms: {
+          uTime: { value: 0 },
+          uBassIntensity: { value: 0 },
+          uHeight: { value: 30 },
+          uColor: { value: new THREE.Color(...this.colors.laserColor) },
+          uIntensity: { value: 2.0 }
+        },
+        vertexShader: LaserVertexShader,
+        fragmentShader: LaserFragmentShader,
+        transparent: true,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide,
+        depthWrite: false
+      });
+      
+      const laser = new THREE.Mesh(laserGeometry, laserMaterial);
+      laser.position.set(x, 15, z);
+      laser.userData = {
+        baseHeight: 30,
+        minHeight: 10,
+        maxHeight: 50,
+        angle: angle
+      };
+      
+      this.lasers.push(laser);
+      this.scene.add(laser);
+    }
+    
+    // 电弧系统 - 使用Points
+    this.createArcSystem();
+  }
+  
+  createArcSystem() {
+    const arcParticleCount = 200;
+    const positions = [];
+    const aProgress = [];
+    
+    for (let i = 0; i < arcParticleCount; i++) {
+      positions.push(0, 0, 0);
+      aProgress.push(i / arcParticleCount);
+    }
+    
+    const arcGeometry = new THREE.BufferGeometry();
+    arcGeometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    arcGeometry.setAttribute('aProgress', new THREE.Float32BufferAttribute(aProgress, 1));
+    
+    this.arcMaterial = new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: { value: 0 },
+        uStart: { value: new THREE.Vector3(0, 0, 0) },
+        uEnd: { value: new THREE.Vector3(0, 0, 0) },
+        uIntensity: { value: 0 },
+        uColor: { value: new THREE.Color(0, 1, 1) }
+      },
+      vertexShader: ArcVertexShader,
+      fragmentShader: ArcFragmentShader,
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false
+    });
+    
+    this.arcParticles = new THREE.Points(arcGeometry, this.arcMaterial);
+    this.arcParticles.visible = false;
+    this.scene.add(this.arcParticles);
+  }
+  
+  createParticleBurst() {
+    const particleCount = 5000;
+    const positions = [];
+    const velocities = [];
+    const offsets = [];
+    const indices = [];
+    const lives = [];
+    
+    for (let i = 0; i < particleCount; i++) {
+      // 初始位置 - 中心区域
+      const theta = Math.random() * Math.PI * 2;
+      const r = Math.random() * 2;
+      offsets.push(
+        Math.cos(theta) * r,
+        Math.random() * 0.5,
+        Math.sin(theta) * r
+      );
+      
+      // 速度 - 随机方向，Y轴正向偏置
+      const phi = Math.random() * Math.PI * 2;
+      const thetaVel = Math.random() * Math.PI * 0.5;
+      const speed = 0.5 + Math.random() * 1.5;
+      velocities.push(
+        Math.sin(thetaVel) * Math.cos(phi) * speed,
+        Math.cos(thetaVel) * speed + 0.5, // Y轴正向偏置
+        Math.sin(thetaVel) * Math.sin(phi) * speed
+      );
+      
+      positions.push(0, 0, 0);
+      indices.push(i / particleCount);
+      lives.push(Math.random());
+    }
+    
+    const burstGeometry = new THREE.BufferGeometry();
+    burstGeometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    burstGeometry.setAttribute('aVelocity', new THREE.Float32BufferAttribute(velocities, 3));
+    burstGeometry.setAttribute('aOffset', new THREE.Float32BufferAttribute(offsets, 3));
+    burstGeometry.setAttribute('aIndex', new THREE.Float32BufferAttribute(indices, 1));
+    burstGeometry.setAttribute('aLife', new THREE.Float32BufferAttribute(lives, 1));
+    
+    this.burstMaterial = new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: { value: 0 },
+        uHighFreqIntensity: { value: 0 },
+        uTrigger: { value: 0 }
+      },
+      vertexShader: ParticleBurstVertexShader,
+      fragmentShader: ParticleBurstFragmentShader,
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false
+    });
+    
+    this.burstParticles = new THREE.Points(burstGeometry, this.burstMaterial);
+    this.burstParticles.position.y = 3;
+    this.scene.add(this.burstParticles);
+  }
+  
+  createRotatingRings() {
+    this.rings = [];
+    const ringConfigs = [
+      { radius: 5, tube: 0.15, speed: Math.PI, emissive: 3.0 },      // 内环 - 2秒/圈
+      { radius: 8, tube: 0.2, speed: -Math.PI * 0.67, emissive: 2.5 }, // 中环 - 3秒/圈，反向
+      { radius: 12, tube: 0.25, speed: Math.PI * 0.4, emissive: 2.0 }  // 外环 - 5秒/圈
+    ];
+    
+    ringConfigs.forEach((config, i) => {
+      const ringGeometry = new THREE.TorusGeometry(config.radius, config.tube, 16, 100);
+      const ringMaterial = new THREE.ShaderMaterial({
+        uniforms: {
+          uTime: { value: 0 },
+          uBassIntensity: { value: 0 },
+          uRotationSpeed: { value: config.speed },
+          uPulseScale: { value: 1.0 },
+          uColor: { value: new THREE.Color(...this.colors.ringColor) },
+          uEmissive: { value: config.emissive }
+        },
+        vertexShader: RingVertexShader,
+        fragmentShader: RingFragmentShader,
+        transparent: true,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide
+      });
+      
+      const ring = new THREE.Mesh(ringGeometry, ringMaterial);
+      ring.position.y = 3;
+      ring.rotation.x = Math.PI / 2;
+      ring.userData = {
+        rotationSpeed: config.speed,
+        index: i
+      };
+      
+      this.rings.push(ring);
+      this.scene.add(ring);
+    });
+    
+    // 核心组 - 用于整体缩放
+    this.coreGroup = new THREE.Group();
+    this.coreGroup.position.y = 3;
+    this.pulseCore.parent.remove(this.pulseCore);
+    this.coreGroup.add(this.pulseCore);
+    this.pulseRings.forEach(ring => {
+      ring.parent.remove(ring);
+      this.coreGroup.add(ring);
+    });
+    this.rings.forEach(ring => {
+      ring.parent.remove(ring);
+      this.coreGroup.add(ring);
+    });
+    this.scene.add(this.coreGroup);
+  }
+
   setupUI() {
     document.getElementById('audio-source').addEventListener('change', async (e) => {
       this.audioAnalyzer.stop();
+      document.getElementById('play-btn').textContent = '开始播放';
       
       if (e.target.value === 'mic') {
-        await this.audioAnalyzer.startMicrophone();
-        document.getElementById('audio-status').textContent = '麦克风输入';
+        document.getElementById('audio-status').textContent = '等待音频输入';
       } else if (e.target.value === 'demo') {
-        await this.audioAnalyzer.startDemoAudio();
-        document.getElementById('audio-status').textContent = '演示音频';
+        document.getElementById('audio-status').textContent = '等待音频输入';
       } else if (e.target.value === 'file') {
-        document.getElementById('audio-file').click();
+        document.getElementById('audio-status').textContent = '请选择音频文件';
       }
     });
 
@@ -417,6 +643,7 @@ class CyberpunkVisualizer {
       if (file) {
         await this.audioAnalyzer.startFileAudio(file);
         document.getElementById('audio-status').textContent = file.name;
+        document.getElementById('play-btn').textContent = '停止播放';
       }
     });
 
@@ -431,11 +658,15 @@ class CyberpunkVisualizer {
         if (source === 'demo') {
           await this.audioAnalyzer.startDemoAudio();
           document.getElementById('audio-status').textContent = '演示音频';
+          btn.textContent = '停止播放';
         } else if (source === 'mic') {
           await this.audioAnalyzer.startMicrophone();
           document.getElementById('audio-status').textContent = '麦克风输入';
+          btn.textContent = '停止播放';
+        } else if (source === 'file') {
+          // 文件模式需要用户先选择文件
+          document.getElementById('audio-file').click();
         }
-        btn.textContent = '停止播放';
       }
     });
 
@@ -475,6 +706,13 @@ class CyberpunkVisualizer {
       e.target.classList.toggle('active');
       this.updatePostEffects();
     });
+    
+    // 空格键触发Glitch
+    window.addEventListener('keydown', (e) => {
+      if (e.code === 'Space') {
+        this.triggerGlitch();
+      }
+    });
 
     this.updatePostEffects();
   }
@@ -508,6 +746,20 @@ class CyberpunkVisualizer {
       .to({ r: this.colors.particleColor[0], g: this.colors.particleColor[1], b: this.colors.particleColor[2] }, 1000)
       .start();
     
+    // 更新激光颜色
+    this.lasers.forEach(laser => {
+      new TWEEN.Tween(laser.material.uniforms.uColor.value)
+        .to({ r: this.colors.laserColor[0], g: this.colors.laserColor[1], b: this.colors.laserColor[2] }, 1000)
+        .start();
+    });
+    
+    // 更新环颜色
+    this.rings.forEach(ring => {
+      new TWEEN.Tween(ring.material.uniforms.uColor.value)
+        .to({ r: this.colors.ringColor[0], g: this.colors.ringColor[1], b: this.colors.ringColor[2] }, 1000)
+        .start();
+    });
+    
     this.floatingGeo.forEach(geo => {
       new TWEEN.Tween(geo.material.uniforms.uColor1.value)
         .to({ r: this.colors.geoColor1[0], g: this.colors.geoColor1[1], b: this.colors.geoColor1[2] }, 1000)
@@ -533,6 +785,11 @@ class CyberpunkVisualizer {
     this.postProcessingPass.uniforms.uAberrationIntensity.value = this.effects.aberration ? 1.0 : 0;
     this.postProcessingPass.uniforms.uVignetteIntensity.value = this.effects.vignette ? 1.0 : 0;
   }
+  
+  triggerGlitch() {
+    this.glitchState.intensity = 1.0;
+    this.glitchState.seed = Math.random() * 100;
+  }
 
   setupEventListeners() {
     window.addEventListener('resize', () => {
@@ -552,23 +809,29 @@ class CyberpunkVisualizer {
     this.audioAnalyzer.update();
     const { audioIntensity, bassIntensity, highFreqIntensity } = this.audioAnalyzer;
     
+    // 更新网格
     this.gridMaterial.uniforms.uTime.value = this.time;
     this.gridMaterial.uniforms.uAudioIntensity.value = audioIntensity;
     this.gridMaterial.uniforms.uPulse.value = bassIntensity;
+    this.gridMaterial.uniforms.uRippleTime.value = this.time;
     
+    // 更新天空
     this.skyMaterial.uniforms.uTime.value = this.time;
     this.skyMaterial.uniforms.uAudioIntensity.value = audioIntensity;
     this.skyMaterial.uniforms.uHueShift.value = (this.time * this.colors.hueSpeed) % 1;
     
+    // 更新音频条
     this.barMaterials.forEach(mat => {
       mat.uniforms.uTime.value = this.time;
       mat.uniforms.uAudioIntensity.value = audioIntensity;
       mat.uniforms.uFrequencyData.value = this.audioAnalyzer.getFrequencyData();
     });
     
+    // 更新核心
     this.coreMaterial.uniforms.uTime.value = this.time;
     this.coreMaterial.uniforms.uBassIntensity.value = bassIntensity;
     
+    // 更新脉冲环
     this.pulseRings.forEach((ring, i) => {
       ring.scale.setScalar(1 + bassIntensity * (i + 1) * 0.5);
       ring.rotation.x += 0.005;
@@ -576,6 +839,7 @@ class CyberpunkVisualizer {
       ring.material.opacity = 0.3 + bassIntensity * 0.5;
     });
     
+    // 更新浮动几何体
     this.floatingGeo.forEach((geo, i) => {
       geo.material.uniforms.uTime.value = this.time;
       geo.material.uniforms.uAudioIntensity.value = audioIntensity;
@@ -587,20 +851,105 @@ class CyberpunkVisualizer {
       geo.position.y = geo.userData.baseY + Math.sin(this.time + geo.userData.floatOffset) * 0.5;
     });
     
+    // 更新粒子
     this.particleMaterial.uniforms.uTime.value = this.time;
     this.particleMaterial.uniforms.uHighFreqIntensity.value = highFreqIntensity;
     
-    this.pulseCore.rotation.y += 0.01;
-    this.pulseCore.rotation.x += 0.005;
+    // ========== 更新新增效果 ==========
     
+    // 更新激光柱
+    this.lasers.forEach((laser, i) => {
+      laser.material.uniforms.uTime.value = this.time;
+      laser.material.uniforms.uBassIntensity.value = bassIntensity;
+      
+      // 高度随低频跳动
+      const heightRange = laser.userData.maxHeight - laser.userData.minHeight;
+      const targetHeight = laser.userData.minHeight + bassIntensity * heightRange;
+      laser.material.uniforms.uHeight.value = targetHeight;
+      laser.scale.y = targetHeight;
+      laser.position.y = targetHeight / 2;
+    });
+    
+    // 电弧逻辑
+    if (bassIntensity > 0.6 && !this.arcState.active && Math.random() > 0.3) {
+      // 触发电弧
+      this.arcState.active = true;
+      this.arcState.endTime = this.time + 0.2;
+      this.arcState.laserIndices = [
+        Math.floor(Math.random() * 8),
+        Math.floor(Math.random() * 8)
+      ];
+      
+      const laser1 = this.lasers[this.arcState.laserIndices[0]];
+      const laser2 = this.lasers[this.arcState.laserIndices[1]];
+      
+      this.arcMaterial.uniforms.uStart.value.copy(laser1.position);
+      this.arcMaterial.uniforms.uStart.value.y = Math.min(laser1.position.y, 20);
+      this.arcMaterial.uniforms.uEnd.value.copy(laser2.position);
+      this.arcMaterial.uniforms.uEnd.value.y = Math.min(laser2.position.y, 20);
+      this.arcMaterial.uniforms.uIntensity.value = 1.0;
+      this.arcParticles.visible = true;
+    }
+    
+    if (this.arcState.active) {
+      if (this.time > this.arcState.endTime) {
+        this.arcState.active = false;
+        this.arcParticles.visible = false;
+      } else {
+        this.arcMaterial.uniforms.uTime.value = this.time;
+        // 衰减
+        const remaining = (this.arcState.endTime - this.time) / 0.2;
+        this.arcMaterial.uniforms.uIntensity.value = remaining;
+      }
+    }
+    
+    // 更新粒子爆发
+    this.burstMaterial.uniforms.uTime.value = this.time;
+    this.burstMaterial.uniforms.uHighFreqIntensity.value = highFreqIntensity;
+    this.burstMaterial.uniforms.uTrigger.value = highFreqIntensity > 0.7 ? 1.0 : 0.0;
+    
+    // 更新旋转环
+    this.rings.forEach((ring, i) => {
+      ring.material.uniforms.uTime.value = this.time;
+      ring.material.uniforms.uBassIntensity.value = bassIntensity;
+      
+      // 独立旋转
+      ring.rotation.x = Math.PI / 2;
+      ring.rotation.y += ring.userData.rotationSpeed * 0.016;
+      ring.rotation.z += ring.userData.rotationSpeed * 0.008 * (i % 2 === 0 ? 1 : -1);
+    });
+    
+    // 核心组缩放脉动
+    const targetScale = 1.0 + bassIntensity * 0.2;
+    this.coreGroup.scale.lerp(new THREE.Vector3(targetScale, targetScale, targetScale), 0.2);
+    
+    // 更新Glitch效果
+    this.updateGlitch();
+    
+    // 更新后期处理
     this.postProcessingPass.uniforms.uTime.value = this.time;
+    this.postProcessingPass.uniforms.uGlitchIntensity.value = this.glitchState.intensity;
+    this.postProcessingPass.uniforms.uGlitchSeed.value = this.glitchState.seed;
     
     TWEEN.update();
     this.controls.update();
     this.composer.render();
   }
+  
+  updateGlitch() {
+    // 自动触发Glitch
+    if (this.time > this.glitchState.nextTrigger) {
+      this.triggerGlitch();
+      this.glitchState.nextTrigger = this.time + 2 + Math.random() * 3; // 2-5秒间隔
+      this.glitchState.duration = 0.1 + Math.random() * 0.2; // 0.1-0.3秒持续
+    }
+    
+    // 衰减Glitch强度
+    if (this.glitchState.intensity > 0) {
+      this.glitchState.intensity -= 0.016 / this.glitchState.duration;
+      if (this.glitchState.intensity < 0) this.glitchState.intensity = 0;
+    }
+  }
 }
 
-window.addEventListener('DOMContentLoaded', () => {
-  new CyberpunkVisualizer();
-});
+new CyberpunkVisualizer();
